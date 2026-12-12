@@ -1,5 +1,8 @@
 venv/
+venv_local/
+.venv/
 .env
+.streamlit/secrets.toml
 vector_db/
 *.pdf
 __pycache__/

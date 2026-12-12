@@ -1,0 +1,26 @@
+[project]
+name = "rag-study-helper"
+version = "3.0.0"
+description = "StudyAI - ask questions, take quizzes and review flashcards from your own notes (CSE299 Group 5)"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "streamlit>=1.68,<1.69",
+    "groq",
+    "pypdf",
+    "python-pptx",
+    "python-dotenv",
+    "numpy",
+    "fastembed",
+    "pypdfium2",
+    "rapidocr_onnxruntime",
+    "opencv-python-headless",
+    "psycopg[binary]",
+    "psycopg_pool",
+]
+
+[tool.uv]
+package = false
+# rapidocr asks for opencv-python, which needs system graphics libraries that
+# Streamlit Community Cloud does not have. The headless build works the same
+# for OCR, so the normal build is replaced with it.
+override-dependencies = ["opencv-python; sys_platform == 'never'"]

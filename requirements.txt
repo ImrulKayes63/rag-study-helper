@@ -1,7 +1,13 @@
-streamlit
-chromadb
+# Used by setup_and_run.bat on Windows (and by pip installs in general).
+# The online deployment uses pyproject.toml + uv.lock instead.
+streamlit>=1.68,<1.69
 groq
 pypdf
-sentence-transformers
-python-dotenv
 python-pptx
+python-dotenv
+numpy
+fastembed
+pypdfium2
+rapidocr_onnxruntime; python_version < "3.13"
+psycopg[binary]
+psycopg_pool
