@@ -27,7 +27,7 @@ CSE299.12 Junior Design Project · Group 5 · North South University
 | Interface | [Streamlit](https://streamlit.io) 1.68 |
 | Reading files | pypdf, python-pptx, pypdfium2 (page images) |
 | OCR | RapidOCR (ONNX Runtime) |
-| Embeddings | `all-MiniLM-L6-v2` via sentence-transformers (local) or fastembed (online) |
+| Embeddings | `all-MiniLM-L6-v2` via sentence-transformers (local) or fastembed (online, no PyTorch needed) |
 | Search | NumPy cosine similarity + keyword search, RRF fusion |
 | AI model | `openai/gpt-oss-120b` via [Groq](https://groq.com) |
 | Database | SQLite locally, PostgreSQL online (e.g. [Neon](https://neon.tech) free tier) |

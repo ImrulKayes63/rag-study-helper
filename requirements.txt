@@ -1,12 +1,13 @@
 # Used by setup_and_run.bat on Windows (and by pip installs in general).
-# The online deployment uses pyproject.toml + uv.lock instead.
+# The online deployment uses pyproject.toml + uv.lock instead, with the
+# lighter fastembed package in place of sentence-transformers.
 streamlit>=1.68,<1.69
 groq
 pypdf
 python-pptx
 python-dotenv
 numpy
-fastembed
+sentence-transformers
 pypdfium2
 rapidocr_onnxruntime; python_version < "3.13"
 psycopg[binary]

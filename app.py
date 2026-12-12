@@ -132,7 +132,7 @@ def load_embedder():
         from sentence_transformers import SentenceTransformer
         model = SentenceTransformer("all-MiniLM-L6-v2")
         return lambda texts: model.encode(list(texts), show_progress_bar=False)
-    except ImportError:
+    except Exception:
         from fastembed import TextEmbedding
         model = TextEmbedding("sentence-transformers/all-MiniLM-L6-v2")
         return lambda texts: np.array(list(model.embed(list(texts))))
