@@ -1,15 +1,7 @@
-# secret API key - never upload
-.env
-
-# Python virtual environment (huge, everyone makes their own)
 venv/
-
-# saved books / vector database (rebuilt by uploading PDFs)
+.env
 vector_db/
-
-# your PDFs
 *.pdf
-
-# Python cache files
 __pycache__/
-*.pyc
+study_helper.db
+user_files/
