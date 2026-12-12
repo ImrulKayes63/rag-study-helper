@@ -1,6 +1,7 @@
 streamlit
-pypdf
-sentence-transformers
 chromadb
 groq
+pypdf
+sentence-transformers
 python-dotenv
+python-pptx
