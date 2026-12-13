@@ -8,3 +8,4 @@ vector_db/
 __pycache__/
 study_helper.db
 user_files/
+database_view.html

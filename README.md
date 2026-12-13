@@ -121,3 +121,7 @@ The online version installs from `pyproject.toml` + `uv.lock`, which use the lig
 H M Imrul Kayes Emon · Rebecca Sultana Asha · Al-Shahnewaz Leemon · Tanvir Bin Hossain Arik
 
 Instructor: Omar Ibne Shahid (OISD)
+
+## Look inside the database
+
+Double-click `view_database.bat` (after running `setup_and_run.bat` once). It opens a read-only page in the browser showing every table: users, documents, chats, quiz scores, flashcards and summaries. Passwords appear only as hashes.
