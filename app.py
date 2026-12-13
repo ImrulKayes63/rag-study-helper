@@ -103,6 +103,8 @@ st.markdown(
 
     .sa-chats-label { font-size: .8rem; font-weight: 600; opacity: .65; margin: .9rem 0 .1rem; }
     .sa-chat-title { font-size: .95rem; font-weight: 600; opacity: .75; margin: 0 0 .4rem; }
+    /* Streamlit's "Press Enter to submit form" hint sits inside the box and runs into long text */
+    [data-testid="InputInstructions"] { display: none !important; }
     .st-key-chatlist [data-testid="stHorizontalBlock"] { gap: .25rem; }
     .st-key-chatlist button[kind="tertiary"], .st-key-chatlist button[kind="secondary"] {
         justify-content: flex-start; text-align: left; min-height: 2.2rem; padding: .25rem .6rem;
