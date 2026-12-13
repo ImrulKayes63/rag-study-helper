@@ -997,7 +997,7 @@ with st.sidebar.expander(f"👤 {current_user['full_name'] or current_user['user
     st.caption(f"Signed in as **{current_user['username']}**")
     used_mb = db.storage_used(current_user["id"]) / (1024 * 1024)
     st.caption(f"Files uploaded: {used_mb:.1f} MB")
-    st.caption("Light or dark mode: open the ⋮ menu at the top right, then Settings.")
+    st.caption("Light or dark mode: open the ⋮ menu at the top right and pick Light or Dark.")
     if st.button("Change password", icon=":material/key:", width="stretch", key="change_password_button"):
         change_password_dialog()
     if st.button("Log out", icon=":material/logout:", width="stretch", key="logout_button"):

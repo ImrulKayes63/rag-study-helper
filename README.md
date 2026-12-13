@@ -31,7 +31,7 @@ If Windows shows "Windows protected your PC", click **More info → Run anyway**
 - **Flashcards with spaced repetition**: generate cards from your files, or turn quiz mistakes into cards; cards you know come back less often
 - **Study several files together**: tick any combination in the Library; your selection is remembered
 - **Hybrid search**: meaning-based search (embeddings) plus exact keyword search, merged with reciprocal rank fusion
-- **Light and dark theme** (⋮ menu → Settings)
+- **Light and dark theme** (⋮ menu at the top right → Light or Dark)
 - **Runs locally or online**: SQLite on your computer, or a free PostgreSQL cloud database when hosted
 
 ## 🛠️ Tech stack
