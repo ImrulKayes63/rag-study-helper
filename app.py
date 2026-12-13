@@ -116,6 +116,9 @@ st.markdown(
     }
     .st-key-chatlist [data-testid="stPopover"] button { padding: .25rem; min-height: 2.2rem; }
     .st-key-flashcard { min-height: 210px; padding: 1.5rem 1.8rem !important; }
+    .sa-given-answer { border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 10px;
+        padding: .7rem .9rem; margin: .2rem 0 .6rem; line-height: 1.55;
+        background: color-mix(in srgb, currentColor 4%, transparent); }
 
     /* Section headings: one calm size everywhere (st.subheader and ### were very large). */
     [data-testid="stMain"] h2, [data-testid="stMain"] h3 {
@@ -181,16 +184,63 @@ def highlight_citations(text):
 
 @st.cache_resource(show_spinner="Loading the search model...")
 def load_embedder():
-    """The all-MiniLM-L6-v2 model, from sentence-transformers if installed,
-    otherwise from the lighter fastembed package (used online)."""
+    """The all-MiniLM-L6-v2 model. Tried in order:
+    1. sentence-transformers (needs torch);
+    2. the same model's ONNX export run with onnxruntime, for Windows PCs where
+       Smart App Control blocks torch's files (gives the same vectors);
+    3. the fastembed package (used online)."""
+    errors = []
     try:
         from sentence_transformers import SentenceTransformer
         model = SentenceTransformer("all-MiniLM-L6-v2")
         return lambda texts: model.encode(list(texts), show_progress_bar=False)
-    except Exception:
+    except Exception as error:
+        errors.append(f"sentence-transformers: {type(error).__name__}: {error}")
+    try:
+        return load_onnx_embedder()
+    except Exception as error:
+        errors.append(f"onnxruntime: {type(error).__name__}: {error}")
+    try:
         from fastembed import TextEmbedding
         model = TextEmbedding("sentence-transformers/all-MiniLM-L6-v2")
         return lambda texts: np.array(list(model.embed(list(texts))))
+    except Exception as error:
+        errors.append(f"fastembed: {type(error).__name__}: {error}")
+    raise RuntimeError("The embedding model could not load. " + " | ".join(errors))
+
+
+def load_onnx_embedder():
+    """all-MiniLM-L6-v2 without torch: tokenizer + ONNX model, mean pooling."""
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+    import onnxruntime as ort
+    from huggingface_hub import hf_hub_download
+    from tokenizers import Tokenizer
+
+    repo = "Xenova/all-MiniLM-L6-v2"
+    tokenizer = Tokenizer.from_file(hf_hub_download(repo, "tokenizer.json"))
+    tokenizer.enable_truncation(256)
+    tokenizer.enable_padding()
+    session = ort.InferenceSession(
+        hf_hub_download(repo, "onnx/model.onnx"), providers=["CPUExecutionProvider"]
+    )
+    input_names = {item.name for item in session.get_inputs()}
+
+    def encode(texts, batch_size=32):
+        texts = list(texts)
+        vectors = []
+        for start in range(0, len(texts), batch_size):
+            batch = tokenizer.encode_batch(texts[start:start + batch_size])
+            ids = np.array([item.ids for item in batch], dtype=np.int64)
+            mask = np.array([item.attention_mask for item in batch], dtype=np.int64)
+            feeds = {"input_ids": ids, "attention_mask": mask}
+            if "token_type_ids" in input_names:
+                feeds["token_type_ids"] = np.zeros_like(ids)
+            tokens = session.run(None, feeds)[0]
+            weights = mask[..., None]
+            vectors.append((tokens * weights).sum(axis=1) / np.maximum(weights.sum(axis=1), 1))
+        return np.vstack(vectors) if vectors else np.zeros((0, 384), dtype=np.float32)
+
+    return encode
 
 
 def embed(texts):
@@ -691,9 +741,13 @@ def format_math_for_streamlit(text):
         flags=re.DOTALL
     )
 
+    # A real subscript is one letter + "_" + one character or a {group}:
+    # s_i, C_1, x_{n}. Names like course_id or sec_course are not maths.
+    subscript = r"(?<![A-Za-z0-9])[A-Za-z]_(?:\{|[A-Za-z0-9](?![A-Za-z0-9_]))"
+
     # Remove backticks around mathematical expressions.
     text = re.sub(
-        r"`([^`\n]*(?:\\(?:geq?|leq?|neq|times|cdot|approx|equiv)|_[A-Za-z0-9{][^`\n]*))`",
+        r"`([^`\n]*(?:\\(?:geq?|leq?|neq|times|cdot|approx|equiv)|" + subscript + r")[^`\n]*)`",
         lambda m: "$" + m.group(1).strip() + "$",
         text
     )
@@ -705,18 +759,22 @@ def format_math_for_streamlit(text):
     )
 
     math_marker = (
-        r"(?:_[A-Za-z0-9{]|\^|"
+        r"(?:" + subscript + r"|\^|"
         + math_command
         + r"|[=<>≤≥≠∈∩])"
     )
 
     parenthesized_math = re.compile(
-        r"\(([^()\n]*" + math_marker + r"[^()\n]*)\)"
+        r"\(([^()`\n]*" + math_marker + r"[^()`\n]*)\)"
     )
 
-    text = parenthesized_math.sub(
-        lambda m: "$" + m.group(1).strip() + "$",
-        text
+    # Only outside formulas that are already marked, so a bracket inside
+    # $C_1 = G_0 + (P_0 · C_0)$ is left alone.
+    text = "".join(
+        part if part.startswith("$") else parenthesized_math.sub(
+            lambda m: "$" + m.group(1).strip() + "$", part
+        )
+        for part in re.split(r"(\$\$.*?\$\$|\$[^$\n]*\$)", text, flags=re.DOTALL)
     )
 
     # Repair common plain-text subscripts.
@@ -1958,8 +2016,18 @@ ITEMS:
     return grades
 
 
+def answer_value(index):
+    """The answer to question `index`. After submitting, the snapshot taken at
+    that moment is used: Streamlit can drop the value of the last text box
+    that was typed in when the page reruns, which made answers look blank."""
+    snapshot = st.session_state.get("submitted_answers")
+    if st.session_state.get("submitted") and snapshot is not None:
+        return snapshot.get(index)
+    return st.session_state.get(f"answer_{index}")
+
+
 def answer_is_correct(index, q):
-    selected = st.session_state.get(f"answer_{index}")
+    selected = answer_value(index)
     if q["type"] == "short":
         return st.session_state.get("quiz_grades", {}).get(index, {}).get("score", 0) >= 6
     if not selected:
@@ -1970,12 +2038,12 @@ def answer_is_correct(index, q):
 
 
 def is_answered(index):
-    value = st.session_state.get(f"answer_{index}")
+    value = answer_value(index)
     return bool(value.strip()) if isinstance(value, str) else value is not None
 
 
 def reset_quiz_state():
-    for key in ("quiz", "quiz_grades", "quiz_grading_error", "quiz_cards_made"):
+    for key in ("quiz", "quiz_grades", "quiz_grading_error", "quiz_cards_made", "submitted_answers"):
         st.session_state.pop(key, None)
     st.session_state.submitted = False
     st.session_state.quiz_started_at = None
@@ -2213,7 +2281,7 @@ STUDY MATERIAL:
                         try:
                             st.session_state.quiz_grades = grade_short_answers(
                                 current_quiz,
-                                {i: st.session_state.get(f"answer_{i}") for i in range(total_questions)},
+                                {i: answer_value(i) for i in range(total_questions)},
                             )
                         except Exception as exc:
                             st.session_state.quiz_grades = {}
@@ -2266,14 +2334,24 @@ STUDY MATERIAL:
                     )
 
                     if question_data["type"] == "short":
-                        st.text_area(
-                            "Your answer",
-                            key=f"answer_{question_index}",
-                            height=110,
-                            placeholder="Write your answer in a few sentences",
-                            label_visibility="collapsed",
-                            disabled=submitted,
-                        )
+                        if submitted:
+                            # Show the submitted text itself; a locked text box can
+                            # come back empty after the page reruns.
+                            given = (answer_value(question_index) or "").strip()
+                            st.markdown(
+                                '<div class="sa-given-answer">'
+                                + (html.escape(given).replace("\n", "<br>") if given else "<i>No answer given</i>")
+                                + "</div>",
+                                unsafe_allow_html=True,
+                            )
+                        else:
+                            st.text_area(
+                                "Your answer",
+                                key=f"answer_{question_index}",
+                                height=110,
+                                placeholder="Write your answer in a few sentences",
+                                label_visibility="collapsed",
+                            )
                     else:
                         if question_data["type"] == "tf":
                             answer_options = ["True", "False"]
@@ -2323,6 +2401,9 @@ STUDY MATERIAL:
 
             if not submitted:
                 if st.button("Submit quiz", type="primary", width="stretch"):
+                    st.session_state.submitted_answers = {
+                        i: st.session_state.get(f"answer_{i}") for i in range(total_questions)
+                    }
                     st.session_state.submitted = True
                     st.rerun()
 
