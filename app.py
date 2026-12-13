@@ -55,7 +55,7 @@ st.set_page_config(
     page_title="StudyAI | RAG Study Helper",
     page_icon="📚",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",  # open on computers, closed on phones,
 )
 
 # =========================================================
@@ -116,6 +116,47 @@ st.markdown(
     }
     .st-key-chatlist [data-testid="stPopover"] button { padding: .25rem; min-height: 2.2rem; }
     .st-key-flashcard { min-height: 210px; padding: 1.5rem 1.8rem !important; }
+
+    /* Section headings: one calm size everywhere (st.subheader and ### were very large). */
+    [data-testid="stMain"] h2, [data-testid="stMain"] h3 {
+        font-family: 'Space Grotesk', sans-serif; font-size: 1.2rem !important; font-weight: 600;
+        letter-spacing: -0.01em; padding: .6rem 0 .35rem 0 !important; }
+
+    /* Main tabs: larger pills with icons, easy to spot and tap. */
+    .stTabs [role="tablist"] { gap: .45rem; flex-wrap: wrap; padding-bottom: .6rem; margin-bottom: .4rem;
+        border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+    .stTabs [role="tablist"]::after, .stTabs .react-aria-SelectionIndicator { display: none; }
+    .stTabs [role="tab"] { padding: .5rem 1.05rem; border-radius: 999px; height: auto;
+        border: 1px solid color-mix(in srgb, currentColor 13%, transparent); }
+    .stTabs [role="tab"] p { font-size: .97rem; font-weight: 600; }
+    .stTabs [role="tab"]:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
+    .stTabs [role="tab"][aria-selected="true"] { background: color-mix(in srgb, #8E80FF 18%, transparent);
+        border-color: #8E80FF; }
+    .st-key-tab [role="tab"][data-key="0"] p::before { content: "🏠  "; }
+    .st-key-tab [role="tab"][data-key="1"] p::before { content: "💬  "; }
+    .st-key-tab [role="tab"][data-key="2"] p::before { content: "📝  "; }
+    .st-key-tab [role="tab"][data-key="3"] p::before { content: "🗂  "; }
+    .st-key-tab [role="tab"][data-key="4"] p::before { content: "📄  "; }
+
+    /* Home feature cards: same height, button pinned to the bottom. */
+    [class*="st-key-feature_"] { height: 100%; justify-content: space-between; }
+    [class*="st-key-feature_"] .sa-card-copy { min-height: 4.5rem; }
+
+    /* First-run steps */
+    .sa-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; margin: 1.3rem 0 1.4rem; }
+    .sa-step { border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 14px;
+               padding: 1rem 1.1rem; background: color-mix(in srgb, currentColor 3%, transparent); }
+    .sa-step b { display: block; margin-bottom: .25rem; }
+    .sa-step span { font-size: .9rem; opacity: .72; line-height: 1.5; }
+    .sa-step-num { display: inline-flex; width: 1.7rem; height: 1.7rem; border-radius: 50%; align-items: center;
+                   justify-content: center; font-weight: 700; font-size: .85rem; margin-bottom: .55rem;
+                   background: color-mix(in srgb, #8E80FF 22%, transparent); color: #8E80FF; }
+    @media (max-width: 700px) { .sa-steps { grid-template-columns: 1fr; } }
+
+    /* Login page feature list */
+    .sa-features { display: flex; flex-wrap: wrap; gap: .45rem; margin: 1rem 0 .4rem 0; padding: 0; }
+    .sa-features span { font-size: .82rem; padding: .3rem .65rem; border-radius: 999px;
+        border: 1px solid color-mix(in srgb, currentColor 14%, transparent); opacity: .85; }
     .st-key-flashcard [data-testid="stMarkdownContainer"] p { font-size: 1.15rem; line-height: 1.6; }
     </style>
     """,
@@ -806,7 +847,9 @@ if "user" not in st.session_state:
         st.markdown(
             '<p class="sa-title">📚 StudyAI</p>'
             '<p class="sa-subtitle">Ask questions, practise with quizzes and flashcards, '
-            'using only your own notes and slides.</p>',
+            'using only your own notes and slides.</p>'
+            '<div class="sa-features"><span>💬 Answers with page numbers</span><span>🎤 Ask by voice</span>'
+            '<span>📄 Chapter summaries</span><span>📷 Reads scanned notes</span></div>',
             unsafe_allow_html=True,
         )
         st.write("")
@@ -1006,15 +1049,42 @@ def render_chat_list():
 
 st.session_state.chat_list_drawn = False
 
-with st.sidebar.expander("⬆ Upload a document", expanded=False):
-    uploaded = st.file_uploader(
-        "PDF, PowerPoint or image",
-        type=SUPPORTED_TYPES,
-        key=f"uploader_{st.session_state.uploader_key}",
-        help="PDF, PPTX, or a photo/screenshot of notes (PNG or JPG). Scanned pages are read with OCR.",
-    )
-
 books = list_books()
+
+if books:
+    upload_area = st.sidebar
+    with st.sidebar.expander("⬆ Upload a document", expanded=False):
+        uploaded = st.file_uploader(
+            "PDF, PowerPoint or image",
+            type=SUPPORTED_TYPES,
+            key=f"uploader_{st.session_state.uploader_key}",
+            help="PDF, PPTX, or a photo/screenshot of notes (PNG or JPG). Scanned pages are read with OCR.",
+        )
+else:
+    # First run: show a short guide and put the uploader on the page itself,
+    # so nobody has to find it in the sidebar (which covers the screen on a phone).
+    first_name = (current_user.get("full_name") or current_user["username"]).split()[0]
+    st.markdown(
+        f'<p class="sa-hello">Welcome, {html.escape(first_name)} 👋</p>'
+        '<p class="sa-subtitle">Start by adding the notes or slides you want to study.</p>'
+        '<div class="sa-steps">'
+        '<div class="sa-step"><div class="sa-step-num">1</div><b>Upload your notes</b>'
+        '<span>A PDF, a PowerPoint, or a photo of your notes. Scanned pages are read with OCR.</span></div>'
+        '<div class="sa-step"><div class="sa-step-num">2</div><b>Ask questions</b>'
+        '<span>Type or speak. Every answer shows the page or slide it came from.</span></div>'
+        '<div class="sa-step"><div class="sa-step-num">3</div><b>Practise</b>'
+        '<span>Make quizzes, flashcards and chapter summaries from the same files.</span></div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    upload_area = st.container(border=True)
+    with upload_area:
+        uploaded = st.file_uploader(
+            "Choose a PDF, PowerPoint or image",
+            type=SUPPORTED_TYPES,
+            key=f"uploader_{st.session_state.uploader_key}",
+            help="PDF, PPTX, or a photo/screenshot of notes (PNG or JPG). Scanned pages are read with OCR.",
+        )
 
 
 # =========================================================
@@ -1039,18 +1109,18 @@ if uploaded is not None:
 
     if uploaded.name in duplicate_names:
 
-        st.sidebar.info(
+        upload_area.info(
             "This exact version is already indexed."
         )
 
     elif duplicate_names:
 
-        st.sidebar.warning(
+        upload_area.warning(
             "Identical content already exists under: "
             + ", ".join(duplicate_names)
         )
 
-        allow_duplicate = st.sidebar.checkbox(
+        allow_duplicate = upload_area.checkbox(
             "Index under this filename too",
             value=False,
             key=f"allow_duplicate_{st.session_state.uploader_key}",
@@ -1060,7 +1130,7 @@ if uploaded is not None:
 
     if same_name_exists:
 
-        replace_existing = st.sidebar.checkbox(
+        replace_existing = upload_area.checkbox(
             "Replace existing version",
             value=True,
             key=f"replace_{st.session_state.uploader_key}",
@@ -1072,7 +1142,7 @@ if uploaded is not None:
         and (not same_name_exists or replace_existing)
     )
 
-    if st.sidebar.button(
+    if upload_area.button(
         "⬆️ Index document" if not same_name_exists
         else "🔄 Replace document",
         type="primary",
@@ -1092,7 +1162,7 @@ if uploaded is not None:
         if chunk_count > 0:
 
 
-            st.sidebar.success(
+            upload_area.success(
                 f"Successfully indexed {uploaded.name}."
             )
 
@@ -1105,13 +1175,7 @@ if uploaded is not None:
 books = list_books()
 
 if not books:
-    st.sidebar.info("No documents yet. Upload one above.")
-    st.markdown(
-        '<div class="sa-empty"><p><b>Add your first document to begin.</b></p>'
-        '<p>Open <b>Upload a document</b> in the sidebar and choose a PDF, PowerPoint or a photo of your notes. '
-        'Scanned books are read with OCR.</p></div>',
-        unsafe_allow_html=True,
-    )
+    st.sidebar.caption("Your files will be listed here once you upload them.")
     render_chat_list()
     st.stop()
 
@@ -1192,7 +1256,7 @@ with st.sidebar.expander("📚 Library", expanded=True):
             label_visibility="collapsed",
         )
     with count_col:
-        st.caption(f"{len(books)} files")
+        st.caption(f"{len(books)} file" + ("" if len(books) == 1 else "s"))
 
     st.caption("Select one file, or tick several to study them together.")
     for document_name in books:
@@ -1320,9 +1384,18 @@ st.write("")
 # =========================================================
 
 TAB_NAMES = ["Home", "Ask AI", "Quiz", "Flashcards", "Summaries"]
+SUGGESTED_QUESTIONS = [
+    "Summarise the main ideas of these notes",
+    "Explain the most important terms simply",
+    "What questions could come in the exam?",
+]
 tab_home, tab_ask, tab_quiz, tab_cards, tab_summary = st.tabs(
     TAB_NAMES, key="tab", bind="query-params", on_change="rerun"
 )
+
+
+def go_to_tab(tab_name):
+    st.session_state.tab = tab_name
 
 
 def practise_topic(topic_name):
@@ -1349,32 +1422,26 @@ if tab_home.open:
         stat_d.metric("Average quiz score", average_score)
 
         st.write("")
-        card_a, card_b, card_c = st.columns(3)
-        with card_a:
-            st.markdown(
-                '<div class="sa-card"><div class="sa-card-title">💬 Ask AI</div>'
-                '<div class="sa-card-copy">Type or speak a question about the selected files. Every answer shows the page or slide '
-                'it came from, and you can test yourself on it straight after.</div></div>',
-                unsafe_allow_html=True,
-            )
-        with card_b:
-            st.markdown(
-                '<div class="sa-card"><div class="sa-card-title">📝 Quiz</div>'
-                '<div class="sa-card-copy">Multiple choice, true or false and short-answer questions, '
-                'with explanations. Short answers are marked by the AI.</div></div>',
-                unsafe_allow_html=True,
-            )
-        with card_c:
-            due_text = (
-                f"<b>{len(due_cards)} card(s) due for review.</b> "
-                if due_cards else ""
-            )
-            st.markdown(
-                '<div class="sa-card"><div class="sa-card-title">🗂 Flashcards</div>'
-                f'<div class="sa-card-copy">{due_text}Make cards from your files and review them. '
-                'Cards you know come back less often.</div></div>',
-                unsafe_allow_html=True,
-            )
+        due_text = (
+            f"<b>{len(due_cards)} card{'' if len(due_cards) == 1 else 's'} due for review.</b> "
+            if due_cards else ""
+        )
+        features = [
+            ("ask", "💬 Ask AI", "Ask AI", "Type or speak a question. Answers come from your files, with page numbers."),
+            ("quiz", "📝 Quiz", "Quiz", "Multiple choice, true or false and short answers, with explanations."),
+            ("cards", "🗂 Flashcards", "Flashcards", due_text + "Cards you know come back less often."),
+            ("summary", "📄 Summaries", "Summaries", "Turn a chapter or a topic into short revision notes."),
+        ]
+        for column, (feature_key, title, tab_name, copy) in zip(st.columns(4), features):
+            with column, st.container(border=True, key=f"feature_{feature_key}"):
+                st.markdown(
+                    f'<div class="sa-card-title">{title}</div><div class="sa-card-copy">{copy}</div>',
+                    unsafe_allow_html=True,
+                )
+                st.button(
+                    f"Open {tab_name}", key=f"open_{feature_key}", width="stretch",
+                    on_click=go_to_tab, args=(tab_name,),
+                )
 
         st.write("")
         review_col, history_col = st.columns([1, 1.5], gap="large")
@@ -1455,10 +1522,6 @@ if tab_ask.open:
         if "messages" not in st.session_state:
             st.session_state.messages = []
 
-        open_conversation = next(
-            (c for c in conversations if c["id"] == st.session_state.chat_id), None
-        )
-        chat_header = st.empty()
 
         chat_box = st.container()
 
@@ -1466,7 +1529,7 @@ if tab_ask.open:
             "Ask a question about your notes, or tap the mic to speak",
             accept_audio=True,
         )
-        question = None
+        question = st.session_state.pop("suggested_question", None)
         asked_by_voice = False
         voice_error = None
         if chat_value:
@@ -1477,26 +1540,24 @@ if tab_ask.open:
                 question = question or None
                 asked_by_voice = bool(question)
 
-        if open_conversation:
-            header_text = open_conversation["title"]
-        elif question:
-            header_text = db.chat_title(question)
-        else:
-            header_text = "New chat"
-        chat_header.markdown(
-            f'<p class="sa-chat-title">{html.escape(header_text)}</p>', unsafe_allow_html=True
-        )
+        # The open chat is already highlighted in the sidebar, and its first
+        # message is its title, so no separate header is drawn here.
 
         # Display previous messages.
         with chat_box:
 
             if not st.session_state.messages and not question:
                 st.markdown(
-                    '<div class="sa-empty"><p><b>Ask your first question below.</b></p>'
-                    '<p>For example: “Explain the main idea of chapter 2” or “Give me an example of this method”. '
-                    'Answers come only from the selected files, with page or slide numbers.</p></div>',
+                    '<div class="sa-empty"><p><b>Ask your first question below, or try one of these.</b></p>'
+                    '<p>Answers come only from the selected files, with page or slide numbers.</p></div>',
                     unsafe_allow_html=True,
                 )
+                st.write("")
+                for suggestion_col, suggestion in zip(st.columns(3), SUGGESTED_QUESTIONS):
+                    suggestion_col.button(
+                        suggestion, width="stretch", key=f"suggest_{hash(suggestion) % 10**6}",
+                        on_click=lambda q=suggestion: st.session_state.update(suggested_question=q),
+                    )
 
             for message in st.session_state.messages:
 
@@ -1935,14 +1996,14 @@ if tab_quiz.open:
                 key="quiz_topic",
             )
 
+            question_type = st.radio(
+                "Question type",
+                QUESTION_TYPES,
+                horizontal=True,
+                key="quiz_question_type",
+            )
             settings_left, settings_right = st.columns(2, gap="large")
             with settings_left:
-                question_type = st.radio(
-                    "Question type",
-                    QUESTION_TYPES,
-                    horizontal=True,
-                    key="quiz_question_type",
-                )
                 number_of_questions = st.slider("Number of questions", 1, 10, 5)
             with settings_right:
                 difficulty = st.select_slider(
