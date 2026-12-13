@@ -101,6 +101,18 @@ st.markdown(
                 border-radius: 14px; padding: 1.4rem 1.3rem; opacity: .85; }
     .sa-empty p { margin: .2rem 0; }
 
+    .sa-chats-label { font-size: .8rem; font-weight: 600; opacity: .65; margin: .9rem 0 .1rem; }
+    .sa-chat-title { font-size: .95rem; font-weight: 600; opacity: .75; margin: 0 0 .4rem; }
+    .st-key-chatlist [data-testid="stHorizontalBlock"] { gap: .25rem; }
+    .st-key-chatlist button[kind="tertiary"], .st-key-chatlist button[kind="secondary"] {
+        justify-content: flex-start; text-align: left; min-height: 2.2rem; padding: .25rem .6rem;
+    }
+    .st-key-chatlist [data-testid="stButton"] button > div { justify-content: flex-start; width: 100%; min-width: 0; }
+    .st-key-chatlist [data-testid="stButton"] button [data-testid="stMarkdownContainer"] { min-width: 0; width: 100%; }
+    .st-key-chatlist button p {
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .9rem; text-align: left;
+    }
+    .st-key-chatlist [data-testid="stPopover"] button { padding: .25rem; min-height: 2.2rem; }
     .st-key-flashcard { min-height: 210px; padding: 1.5rem 1.8rem !important; }
     .st-key-flashcard [data-testid="stMarkdownContainer"] p { font-size: 1.15rem; line-height: 1.6; }
     </style>
@@ -155,12 +167,12 @@ def load_ocr():
 
 
 @st.cache_resource(show_spinner="Connecting to the database...")
-def init_database():
+def init_database(schema_version):
     db.init_db()
-    return True
+    return schema_version
 
 
-init_database()
+init_database(db.SCHEMA_VERSION)
 
 
 # =========================================================
@@ -586,6 +598,32 @@ def ask_llm(prompt):
         return f"⚠️ AI service error: {e}"
 
 
+SPEECH_MODEL = "whisper-large-v3-turbo"
+
+
+def transcribe_audio(audio_bytes):
+    """Turn a spoken question into text with Groq's free Whisper model.
+    Returns (text, error_message)."""
+    if client is None:
+        return "", f"Voice questions need the Groq API key: {GROQ_INIT_ERROR}"
+    if not audio_bytes or len(audio_bytes) < 2000:
+        return "", "The recording was too short. Hold the mic a little longer and try again."
+    try:
+        result = client.audio.transcriptions.create(
+            file=("question.wav", audio_bytes),
+            model=SPEECH_MODEL,
+            response_format="text",
+            temperature=0,
+        )
+    except Exception as e:
+        return "", f"Couldn't turn the recording into text: {e}"
+    text = result if isinstance(result, str) else getattr(result, "text", "")
+    text = " ".join((text or "").split())
+    if not text:
+        return "", "I couldn't hear a question in that recording. Please try again."
+    return text, None
+
+
 # =========================================================
 # MATHEMATICAL FORMATTING
 # =========================================================
@@ -675,6 +713,7 @@ def format_math_for_streamlit(text):
 # =========================================================
 
 SESSION_PARAM = "session"
+CHAT_PARAM = "chat"
 
 
 def migrate_from_chromadb():
@@ -725,14 +764,19 @@ def sign_in(user):
     st.session_state.user = user
     st.session_state.session_token = token
     st.query_params[SESSION_PARAM] = token
+    if CHAT_PARAM in st.query_params:
+        del st.query_params[CHAT_PARAM]
 
 
 def sign_out():
     db.delete_session(st.session_state.get("session_token"))
     for key in list(st.session_state.keys()):
         del st.session_state[key]
-    for key in list(st.query_params.keys()):
-        del st.query_params[key]
+    # Remove only the login token and the open chat. The open tab is linked to the
+    # tab widget, and Streamlit does not allow deleting a linked parameter.
+    for key in (SESSION_PARAM, CHAT_PARAM):
+        if key in st.query_params:
+            del st.query_params[key]
 
 
 if "migration_checked" not in st.session_state:
@@ -768,8 +812,10 @@ if "user" not in st.session_state:
 
         with login_tab:
             with st.form("login_form"):
-                login_username = st.text_input("Username")
-                login_password = st.text_input("Password", type="password")
+                login_username = st.text_input("Username", autocomplete="username")
+                login_password = st.text_input(
+                    "Password", type="password", autocomplete="current-password"
+                )
                 login_submit = st.form_submit_button(
                     "Sign in", type="primary", width="stretch"
                 )
@@ -783,11 +829,18 @@ if "user" not in st.session_state:
 
         with signup_tab:
             with st.form("signup_form"):
-                new_full_name = st.text_input("Full name")
-                new_email = st.text_input("Email (optional)")
-                new_username = st.text_input("Username", help="3-30 characters: letters, numbers, _ . -")
-                new_password = st.text_input("Password", type="password", help="At least 8 characters.")
-                new_password2 = st.text_input("Confirm password", type="password")
+                new_full_name = st.text_input("Full name", autocomplete="name")
+                new_email = st.text_input("Email (optional)", autocomplete="email")
+                new_username = st.text_input(
+                    "Username", help="3-30 characters: letters, numbers, _ . -", autocomplete="username"
+                )
+                new_password = st.text_input(
+                    "Password", type="password", help="At least 8 characters.",
+                    autocomplete="new-password",
+                )
+                new_password2 = st.text_input(
+                    "Confirm password", type="password", autocomplete="new-password"
+                )
                 signup_submit = st.form_submit_button(
                     "Create account", type="primary", width="stretch"
                 )
@@ -835,6 +888,104 @@ with st.sidebar.expander(f"👤 {current_user['full_name'] or current_user['user
 if "uploader_key" not in st.session_state:
     st.session_state.uploader_key = 0
 
+
+# =========================================================
+# CHATS (a list of saved conversations, like a chat app)
+# =========================================================
+
+def reset_answer_state():
+    for key in (
+        "last_study_context", "last_study_question",
+        "understanding_mcq", "understanding_mcq_submitted",
+        "understanding_mcq_selected", "understanding_mcq_history",
+    ):
+        st.session_state.pop(key, None)
+
+
+def start_new_chat():
+    st.session_state.chat_id = None
+    st.session_state.tab = "Ask AI"
+
+
+def open_chat(conversation_id):
+    st.session_state.chat_id = conversation_id
+    st.session_state.tab = "Ask AI"
+
+
+def delete_chat(conversation_id):
+    db.delete_conversation(current_user_id(), conversation_id)
+    if st.session_state.get("chat_id") == conversation_id:
+        st.session_state.chat_id = None
+    st.toast("Chat deleted.")
+
+
+def rename_chat(conversation_id):
+    db.rename_conversation(
+        current_user_id(), conversation_id, st.session_state.get(f"rename_{conversation_id}", "")
+    )
+
+
+# Which chat is open: kept in the page address so a refresh reopens it.
+if "chat_id" not in st.session_state:
+    saved_chat = db.get_conversation(current_user_id(), st.query_params.get(CHAT_PARAM))
+    st.session_state.chat_id = saved_chat["id"] if saved_chat else None
+
+conversations = db.list_conversations(current_user_id())
+if st.session_state.chat_id and not any(c["id"] == st.session_state.chat_id for c in conversations):
+    st.session_state.chat_id = None  # deleted elsewhere
+
+if st.session_state.chat_id:
+    st.query_params[CHAT_PARAM] = str(st.session_state.chat_id)
+elif CHAT_PARAM in st.query_params:
+    del st.query_params[CHAT_PARAM]
+
+# Load the open chat's messages when the chat changes.
+if st.session_state.get("loaded_chat_id", "none") != st.session_state.chat_id:
+    st.session_state.loaded_chat_id = st.session_state.chat_id
+    st.session_state.messages = db.load_chat(current_user_id(), st.session_state.chat_id)
+    reset_answer_state()
+
+# The list is drawn into this spot at the end of each run, so a chat
+# started by the question just asked shows up straight away.
+chat_list_slot = st.sidebar.container()
+
+
+def render_chat_list():
+    if st.session_state.get("chat_list_drawn"):
+        return
+    st.session_state.chat_list_drawn = True
+    chats = db.list_conversations(current_user_id())
+    with chat_list_slot:
+        st.button(
+            "New chat", icon=":material/edit_square:", width="stretch",
+            on_click=start_new_chat, key="new_chat_button",
+        )
+        if not chats:
+            return
+        st.markdown('<p class="sa-chats-label">Chats</p>', unsafe_allow_html=True)
+        # Grows with the list, then scrolls once there are more than eight chats.
+        with st.container(height=380 if len(chats) > 8 else "content", border=False, key="chatlist"):
+            for conversation in chats:
+                cid = conversation["id"]
+                is_open = cid == st.session_state.get("chat_id")
+                title_col, menu_col = st.columns([6, 1], gap="small", vertical_alignment="center")
+                title_col.button(
+                    conversation["title"], key=f"chat_{cid}", width="stretch",
+                    type="secondary" if is_open else "tertiary",
+                    on_click=open_chat, args=(cid,), help=conversation["title"],
+                )
+                with menu_col.popover("", icon=":material/more_horiz:", type="tertiary"):
+                    st.text_input(
+                        "Rename", value=conversation["title"], key=f"rename_{cid}",
+                        on_change=rename_chat, args=(cid,), max_chars=80,
+                    )
+                    st.button(
+                        "Delete chat", icon=":material/delete:", key=f"delete_chat_{cid}",
+                        on_click=delete_chat, args=(cid,), width="stretch",
+                    )
+
+
+st.session_state.chat_list_drawn = False
 
 with st.sidebar.expander("⬆ Upload a document", expanded=False):
     uploaded = st.file_uploader(
@@ -942,6 +1093,7 @@ if not books:
         'Scanned books are read with OCR.</p></div>',
         unsafe_allow_html=True,
     )
+    render_chat_list()
     st.stop()
 
 # Select one or several documents directly in the Library.
@@ -1078,7 +1230,6 @@ with st.sidebar.expander("📚 Library", expanded=True):
                 save_selection(st.session_state.study_documents)
                 if st.session_state.get("active_document_name") == pending_delete:
                     st.session_state.active_document_name = (st.session_state.study_documents or remaining or [None])[0]
-                st.session_state.messages = []
                 st.session_state.pop("quiz", None)
                 st.session_state.submitted = False
                 st.session_state.pop("current_book", None)
@@ -1099,7 +1250,6 @@ book = st.session_state.active_document_name
 if st.session_state.get("current_book") != book:
 
     st.session_state.current_book = book
-    st.session_state.messages = []
     for key in (
         "last_study_context", "last_study_question",
         "understanding_mcq", "understanding_mcq_submitted",
@@ -1121,9 +1271,6 @@ if st.session_state.get("current_book") != book:
 selection_signature = tuple(sorted(study_books))
 if st.session_state.get("current_study_selection") != selection_signature:
     st.session_state.current_study_selection = selection_signature
-    st.session_state.messages = db.load_chat(
-        current_user_id(), db.doc_set_key(study_books)
-    )
     for key in (
         "last_study_context", "last_study_question",
         "understanding_mcq", "understanding_mcq_submitted",
@@ -1153,8 +1300,8 @@ st.write("")
 # MAIN TABS
 # =========================================================
 
-TAB_NAMES = ["Home", "Ask AI", "Quiz", "Flashcards"]
-tab_home, tab_ask, tab_quiz, tab_cards = st.tabs(
+TAB_NAMES = ["Home", "Ask AI", "Quiz", "Flashcards", "Summaries"]
+tab_home, tab_ask, tab_quiz, tab_cards, tab_summary = st.tabs(
     TAB_NAMES, key="tab", bind="query-params", on_change="rerun"
 )
 
@@ -1187,7 +1334,7 @@ if tab_home.open:
         with card_a:
             st.markdown(
                 '<div class="sa-card"><div class="sa-card-title">💬 Ask AI</div>'
-                '<div class="sa-card-copy">Ask anything about the selected files. Every answer shows the page or slide '
+                '<div class="sa-card-copy">Type or speak a question about the selected files. Every answer shows the page or slide '
                 'it came from, and you can test yourself on it straight after.</div></div>',
                 unsafe_allow_html=True,
             )
@@ -1283,33 +1430,48 @@ if tab_ask.open:
 
         if not study_books:
             st.warning("Select at least one document from the sidebar to use Ask AI.")
+            render_chat_list()
             st.stop()
 
         if "messages" not in st.session_state:
             st.session_state.messages = []
 
-        if st.button("🧹 Clear chat"):
-
-            st.session_state.messages = []
-            db.clear_chat(current_user_id(), db.doc_set_key(study_books))
-            for key in (
-                "last_study_context", "last_study_question",
-                "understanding_mcq", "understanding_mcq_submitted",
-                "understanding_mcq_selected", "understanding_mcq_history",
-            ):
-                st.session_state.pop(key, None)
-            st.rerun()
+        open_conversation = next(
+            (c for c in conversations if c["id"] == st.session_state.chat_id), None
+        )
+        chat_header = st.empty()
 
         chat_box = st.container()
 
-        question = st.chat_input(
-            "Ask a question about your notes"
+        chat_value = st.chat_input(
+            "Ask a question about your notes, or tap the mic to speak",
+            accept_audio=True,
+        )
+        question = None
+        asked_by_voice = False
+        voice_error = None
+        if chat_value:
+            question = (chat_value.text or "").strip() or None
+            if not question and chat_value.audio is not None:
+                with st.spinner("Listening to your question..."):
+                    question, voice_error = transcribe_audio(chat_value.audio.getvalue())
+                question = question or None
+                asked_by_voice = bool(question)
+
+        if open_conversation:
+            header_text = open_conversation["title"]
+        elif question:
+            header_text = db.chat_title(question)
+        else:
+            header_text = "New chat"
+        chat_header.markdown(
+            f'<p class="sa-chat-title">{html.escape(header_text)}</p>', unsafe_allow_html=True
         )
 
         # Display previous messages.
         with chat_box:
 
-            if not st.session_state.messages:
+            if not st.session_state.messages and not question:
                 st.markdown(
                     '<div class="sa-empty"><p><b>Ask your first question below.</b></p>'
                     '<p>For example: “Explain the main idea of chapter 2” or “Give me an example of this method”. '
@@ -1325,12 +1487,18 @@ if tab_ask.open:
                     else:
                         st.markdown(message["content"])
 
+        if voice_error:
+            with chat_box:
+                st.warning(voice_error)
+
         if question:
 
             with chat_box:
 
                 with st.chat_message("user"):
                     st.markdown(question)
+                    if asked_by_voice:
+                        st.caption("🎤 Asked by voice")
 
             previous_user_questions = [
                 message["content"]
@@ -1461,9 +1629,12 @@ Do not add a generic example in place of a relevant source example."""
             })
 
             if not answer.startswith("⚠️"):
-                chat_key = db.doc_set_key(study_books)
-                db.add_chat_message(current_user_id(), chat_key, "user", question)
-                db.add_chat_message(current_user_id(), chat_key, "assistant", answer)
+                if not st.session_state.chat_id:
+                    st.session_state.chat_id = db.create_conversation(current_user_id(), question)
+                    st.session_state.loaded_chat_id = st.session_state.chat_id
+                    st.query_params[CHAT_PARAM] = str(st.session_state.chat_id)
+                db.add_chat_message(current_user_id(), st.session_state.chat_id, "user", question, study_books)
+                db.add_chat_message(current_user_id(), st.session_state.chat_id, "assistant", answer, study_books)
 
             # Keep the retrieved evidence so follow-up MCQs stay grounded in this source.
             st.session_state.last_study_context = context
@@ -2270,3 +2441,187 @@ if tab_cards.open:
                                          help="Delete this card"):
                         db.delete_flashcard(user_id, c["id"])
                         st.rerun()
+
+# =========================================================
+# SUMMARIES TAB
+# =========================================================
+
+SUMMARY_PART_CHARS = 12_000     # text sent to the AI in one call
+SUMMARY_MAX_CHARS = 72_000      # about 6 calls; longer ranges are refused
+
+
+def summary_prompt(material, focus, length, partial=False):
+    size = (
+        "about 150 to 250 words" if length == "Short" else "about 450 to 700 words"
+    ) if not partial else "about 200 to 300 words"
+    return f"""Write revision notes that summarise the study material below for a university student.
+
+RULES:
+- Use ONLY the supplied material; do not add outside facts.
+- Length: {size}.
+- Start with one or two sentences giving the main idea.
+- Then use short Markdown headings and bullet points for the key ideas, definitions,
+  methods and results, in the order they appear.
+- Keep important formulas, using $...$ for maths.
+- After each bullet, cite where it comes from, such as (Page 12) or (Slide 4),
+  using only locations shown in the material.
+- End with a short "Key terms" list of the most important terms.
+- Focus: {focus}
+
+STUDY MATERIAL:
+{material}"""
+
+
+def combine_prompt(part_notes, focus, length):
+    size = "about 150 to 250 words" if length == "Short" else "about 450 to 700 words"
+    joined = "\n\n---\n\n".join(part_notes)
+    return f"""Combine these partial revision notes, written for consecutive parts of one
+document, into a single set of revision notes.
+
+RULES:
+- Length: {size}.
+- Keep the citations such as (Page 12) exactly as written; do not invent new ones.
+- Start with one or two sentences giving the main idea, then short Markdown headings
+  and bullets in the document's order, then a short "Key terms" list.
+- Remove repetition between parts.
+- Focus: {focus}
+
+PARTIAL NOTES:
+{joined}"""
+
+
+def summarise_material(material, focus, length):
+    """Summarise text of any size: in one call, or part by part and then combined."""
+    if len(material) <= SUMMARY_PART_CHARS + 2_000:
+        return ask_llm(summary_prompt(material, focus, length))
+    # Split at page or slide boundaries ("[Page 12]" headers) into parts of about SUMMARY_PART_CHARS.
+    parts, current = [], ""
+    for block in re.split(r"\n\n(?=\[)", material):
+        if current and len(current) + len(block) > SUMMARY_PART_CHARS:
+            parts.append(current)
+            current = ""
+        current += ("\n\n" if current else "") + block
+    if current:
+        parts.append(current)
+    notes = []
+    bar = st.progress(0.0, text="Summarising part 1...")
+    for n, part in enumerate(parts, start=1):
+        bar.progress((n - 1) / (len(parts) + 1), text=f"Summarising part {n} of {len(parts)}...")
+        result = ask_llm(summary_prompt(part, focus, length, partial=True))
+        if result.startswith("⚠️"):
+            bar.empty()
+            return result
+        notes.append(result)
+    bar.progress(len(parts) / (len(parts) + 1), text="Putting the parts together...")
+    final = ask_llm(combine_prompt(notes, focus, length))
+    bar.empty()
+    return final
+
+
+if tab_summary.open:
+    with tab_summary:
+        user_id = current_user_id()
+
+        with st.container(border=True):
+            summary_mode = st.radio(
+                "Summarise", ["Pages or slides", "A topic"], horizontal=True, key="summary_mode",
+            )
+            summary_title = ""
+            summary_material = ""
+            summary_source = study_books[0]
+            summary_focus = ""
+            range_ok = True
+
+            if summary_mode == "Pages or slides":
+                summary_source = st.selectbox("File", study_books, key="summary_file")
+                sections = db.document_sections(user_id, summary_source)
+                numbered = [sec for sec in sections if sec[1] > 0]
+                if len(numbered) >= 2:
+                    first_no, last_no = numbered[0][1], numbered[-1][1]
+                    unit = "Slides" if numbered[0][0].startswith("Slide") else "Pages"
+                    start_no, end_no = st.slider(
+                        unit, min_value=first_no, max_value=last_no,
+                        value=(first_no, min(last_no, first_no + 14)),
+                        key=f"summary_range_{hashlib.sha1(summary_source.encode()).hexdigest()[:8]}",
+                        help="Pick the pages or slides of one chapter or lecture.",
+                    )
+                    chosen = [sec for sec in numbered if start_no <= sec[1] <= end_no]
+                    summary_title = f"{unit} {start_no}–{end_no} of {summary_source}"
+                else:
+                    chosen = sections
+                    summary_title = f"All of {summary_source}"
+                summary_material = "\n\n".join(f"[{loc}]\n{text}" for loc, _, text in chosen)
+                summary_focus = "the whole range, in order"
+                if len(summary_material) > SUMMARY_MAX_CHARS:
+                    range_ok = False
+                    st.warning(
+                        "That range is too long to summarise in one go. "
+                        "Pick fewer pages, for example one chapter or lecture."
+                    )
+                else:
+                    unit_word = ("slide" if chosen and chosen[0][0].startswith("Slide") else "page") + ("" if len(chosen) == 1 else "s")
+                    st.caption(f"{len(chosen)} {unit_word}, about {len(summary_material.split()):,} words.")
+            else:
+                summary_focus = st.text_input(
+                    "Topic", placeholder="For example: Dijkstra's algorithm", key="summary_topic"
+                ).strip()
+                summary_title = f"Topic: {summary_focus}" if summary_focus else ""
+
+            summary_length = st.radio(
+                "Length", ["Short", "Detailed"], horizontal=True, key="summary_length",
+                help="Short fits on one screen. Detailed covers every main idea.",
+            )
+
+            make_summary = st.button(
+                "Summarise", type="primary", width="stretch",
+                disabled=not range_ok or (summary_mode == "A topic" and not summary_focus),
+            )
+
+        if make_summary:
+            if summary_mode == "A topic":
+                with st.spinner("Finding the parts about this topic..."):
+                    summary_material = find_chunks(summary_focus, study_books, k=20, max_chunks=20)
+            if not summary_material.strip():
+                st.error("No text was found to summarise. Try another range or topic.")
+            else:
+                with st.spinner("Writing your summary..."):
+                    summary_text = summarise_material(summary_material, summary_focus or summary_title, summary_length)
+                if summary_text.startswith("⚠️"):
+                    st.error(summary_text)
+                else:
+                    summary_text = format_math_for_streamlit(summary_text)
+                    st.session_state.new_summary_id = db.save_summary(
+                        user_id, summary_source, summary_title, summary_length, summary_text
+                    )
+
+        saved = db.list_summaries(user_id, study_books)
+        st.write("")
+        st.subheader("Your summaries")
+        if not saved:
+            st.markdown(
+                '<div class="sa-empty"><p><b>No summaries yet.</b></p>'
+                '<p>Pick the pages of a chapter or lecture above, or type a topic, and press Summarise. '
+                'Summaries are saved here so you can revise from them later.</p></div>',
+                unsafe_allow_html=True,
+            )
+        for item in saved:
+            is_new = item["id"] == st.session_state.get("new_summary_id")
+            label = f"{item['title']} · {item['length']} · {item['created_at'][:10]}"
+            with st.expander(label, expanded=is_new):
+                # Smaller headings, so notes read as notes inside the panel.
+                notes = re.sub(r"(?m)^#{1,3}\s+", "#### ", item["content"])
+                st.markdown(highlight_citations(notes))
+                download_col, delete_col = st.columns([3, 1])
+                download_col.download_button(
+                    "Download as text", data=f"# {item['title']}\n\n{item['content']}\n",
+                    file_name=re.sub(r"[^A-Za-z0-9_-]+", "_", item["title"])[:60] + ".md",
+                    mime="text/markdown", key=f"download_summary_{item['id']}",
+                    icon=":material/download:",
+                )
+                if delete_col.button("Delete", key=f"delete_summary_{item['id']}", icon=":material/delete:"):
+                    db.delete_summary(user_id, item["id"])
+                    st.rerun()
+
+
+
+render_chat_list()

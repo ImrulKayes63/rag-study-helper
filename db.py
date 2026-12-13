@@ -30,6 +30,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "study_helper.db")
 FILES_DIR = os.path.join(BASE_DIR, "user_files")
 PBKDF2_ITERATIONS = 200_000
+SCHEMA_VERSION = 3  # raise when tables change, so a running app sets them up again
 SESSION_DAYS = 30
 EMBEDDING_DTYPE = np.float32
 
@@ -194,6 +195,15 @@ CREATE TABLE IF NOT EXISTS chunks (
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_user_source ON chunks (user_id, source);
 
+CREATE TABLE IF NOT EXISTS conversations (
+    id          {ID},
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title       TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations (user_id, updated_at);
+
 CREATE TABLE IF NOT EXISTS chat_messages (
     id         {ID},
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -243,6 +253,17 @@ CREATE TABLE IF NOT EXISTS flashcards (
 );
 CREATE INDEX IF NOT EXISTS idx_cards_user ON flashcards (user_id);
 
+CREATE TABLE IF NOT EXISTS summaries (
+    id          {ID},
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source      TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    length      TEXT,
+    content     TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_summaries_user ON summaries (user_id);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -260,8 +281,50 @@ def init_db():
     with connect() as conn:
         for statement in statements:
             conn.execute(statement)
+        _add_conversation_column(conn)
+    _move_old_chats_into_conversations()
     if not is_postgres():
         os.makedirs(FILES_DIR, exist_ok=True)
+
+
+def _add_conversation_column(conn):
+    """Older databases saved one chat per set of files; chats now belong to a conversation."""
+    if conn.pg:
+        conn.execute("ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS conversation_id INTEGER")
+    else:
+        columns = [r["name"] for r in conn.all("PRAGMA table_info(chat_messages)")]
+        if "conversation_id" not in columns:
+            conn.execute("ALTER TABLE chat_messages ADD COLUMN conversation_id INTEGER")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_chat_conversation ON chat_messages (conversation_id, id)"
+    )
+
+
+def _move_old_chats_into_conversations():
+    """Turn each user's old per-file-set history into a saved chat (runs once per old set)."""
+    with connect() as conn:
+        groups = conn.all(
+            "SELECT user_id, doc_set, MIN(id) AS first_id, MAX(created_at) AS last_at "
+            "FROM chat_messages WHERE conversation_id IS NULL GROUP BY user_id, doc_set"
+        )
+        for g in groups:
+            first_question = conn.one(
+                "SELECT content FROM chat_messages WHERE user_id = ? AND doc_set = ? "
+                "AND conversation_id IS NULL AND role = 'user' ORDER BY id LIMIT 1",
+                (g["user_id"], g["doc_set"]),
+            )
+            title = chat_title(first_question["content"]) if first_question else "Earlier chat"
+            first = conn.one("SELECT created_at FROM chat_messages WHERE id = ?", (g["first_id"],))
+            row = conn.one(
+                "INSERT INTO conversations (user_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?) RETURNING id",
+                (g["user_id"], title, first["created_at"] if first else _now(), g["last_at"] or _now()),
+            )
+            conn.execute(
+                "UPDATE chat_messages SET conversation_id = ? "
+                "WHERE user_id = ? AND doc_set = ? AND conversation_id IS NULL",
+                (row["id"], g["user_id"], g["doc_set"]),
+            )
 
 
 def get_setting(key):
@@ -638,7 +701,7 @@ def import_chunks(rows, batch_size=500):
 
 
 # ---------------------------------------------------------
-# Chat history
+# Chats (a list of saved conversations per user, like a chat app)
 # ---------------------------------------------------------
 
 def doc_set_key(document_names):
@@ -646,29 +709,95 @@ def doc_set_key(document_names):
     return json.dumps(sorted(document_names), ensure_ascii=False)
 
 
-def add_chat_message(user_id, doc_set, role, content):
+def chat_title(text, limit=48):
+    """A short title from the first question: whole words, at most `limit` characters."""
+    text = " ".join((text or "").split())
+    if len(text) <= limit:
+        return text or "New chat"
+    cut = text[:limit].rsplit(" ", 1)[0] or text[:limit]
+    return cut.rstrip(" ,.;:?!") + "…"
+
+
+def create_conversation(user_id, title="New chat"):
+    now = _now()
     with connect() as conn:
-        conn.execute(
-            "INSERT INTO chat_messages (user_id, doc_set, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
-            (user_id, doc_set, role, content, _now()),
+        row = conn.one(
+            "INSERT INTO conversations (user_id, title, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?) RETURNING id",
+            (user_id, chat_title(title), now, now),
+        )
+    return row["id"]
+
+
+def get_conversation(user_id, conversation_id):
+    try:
+        conversation_id = int(conversation_id)
+    except (TypeError, ValueError):
+        return None
+    with connect() as conn:
+        return conn.one(
+            "SELECT * FROM conversations WHERE id = ? AND user_id = ?", (conversation_id, user_id)
         )
 
 
-def load_chat(user_id, doc_set, limit=200):
+def list_conversations(user_id, limit=100):
+    """The user's chats, most recently used first."""
+    with connect() as conn:
+        return conn.all(
+            "SELECT id, title, updated_at FROM conversations WHERE user_id = ? "
+            "ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (user_id, limit),
+        )
+
+
+def rename_conversation(user_id, conversation_id, title):
+    title = " ".join((title or "").split())[:80]
+    if not title:
+        return
+    with connect() as conn:
+        conn.execute(
+            "UPDATE conversations SET title = ? WHERE id = ? AND user_id = ?",
+            (title, conversation_id, user_id),
+        )
+
+
+def delete_conversation(user_id, conversation_id):
+    with connect() as conn:
+        conn.execute(
+            "DELETE FROM chat_messages WHERE conversation_id = ? AND user_id = ?",
+            (conversation_id, user_id),
+        )
+        conn.execute(
+            "DELETE FROM conversations WHERE id = ? AND user_id = ?", (conversation_id, user_id)
+        )
+
+
+def add_chat_message(user_id, conversation_id, role, content, documents=()):
+    now = _now()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO chat_messages (user_id, conversation_id, doc_set, role, content, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, conversation_id, doc_set_key(documents), role, content, now),
+        )
+        conn.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ? AND user_id = ?",
+            (now, conversation_id, user_id),
+        )
+
+
+def load_chat(user_id, conversation_id, limit=200):
+    if not conversation_id:
+        return []
     with connect() as conn:
         rows = conn.all(
             "SELECT role, content FROM ("
-            "  SELECT id, role, content FROM chat_messages WHERE user_id = ? AND doc_set = ?"
+            "  SELECT id, role, content FROM chat_messages WHERE user_id = ? AND conversation_id = ?"
             "  ORDER BY id DESC LIMIT ?"
             ") AS recent ORDER BY id",
-            (user_id, doc_set, limit),
+            (user_id, conversation_id, limit),
         )
     return [{"role": r["role"], "content": r["content"]} for r in rows]
-
-
-def clear_chat(user_id, doc_set):
-    with connect() as conn:
-        conn.execute("DELETE FROM chat_messages WHERE user_id = ? AND doc_set = ?", (user_id, doc_set))
 
 
 def count_questions_asked(user_id):
@@ -746,6 +875,56 @@ def known_topics(user_id, limit=30):
             (user_id, limit),
         )
     return [r["topic"] for r in rows]
+
+
+# ---------------------------------------------------------
+# Summaries
+# ---------------------------------------------------------
+
+def _location_number(location):
+    match = re.search(r"(\d+)\s*$", location or "")
+    return int(match.group(1)) if match else 0
+
+
+def document_sections(user_id, source):
+    """A document's text in reading order: [(location, number, text)], one entry per page or slide."""
+    with connect() as conn:
+        rows = conn.all(
+            "SELECT location, chunk_number, content FROM chunks WHERE user_id = ? AND source = ?",
+            (user_id, source),
+        )
+    pages = {}
+    for r in rows:
+        pages.setdefault(r["location"] or "", []).append((r["chunk_number"] or 0, r["content"]))
+    ordered = sorted(pages.items(), key=lambda item: (_location_number(item[0]), item[0]))
+    return [(loc, _location_number(loc), "\n".join(t for _, t in sorted(parts))) for loc, parts in ordered]
+
+
+def save_summary(user_id, source, title, length, content):
+    with connect() as conn:
+        row = conn.one(
+            "INSERT INTO summaries (user_id, source, title, length, content, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+            (user_id, source, title, length, content, _now()),
+        )
+    return row["id"]
+
+
+def list_summaries(user_id, sources):
+    wanted = list(sources)
+    if not wanted:
+        return []
+    with connect() as conn:
+        return conn.all(
+            f"SELECT * FROM summaries WHERE user_id = ? AND source IN ({_placeholders(wanted)}) "
+            "ORDER BY id DESC",
+            (user_id, *wanted),
+        )
+
+
+def delete_summary(user_id, summary_id):
+    with connect() as conn:
+        conn.execute("DELETE FROM summaries WHERE id = ? AND user_id = ?", (summary_id, user_id))
 
 
 # ---------------------------------------------------------
