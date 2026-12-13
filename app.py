@@ -829,8 +829,10 @@ if "user" not in st.session_state:
 
         with signup_tab:
             with st.form("signup_form"):
-                new_full_name = st.text_input("Full name", autocomplete="name")
-                new_email = st.text_input("Email (optional)", autocomplete="email")
+                # A made-up autocomplete value stops the browser's autofill from
+                # drawing saved names and emails over what the person types.
+                new_full_name = st.text_input("Full name", autocomplete="studyai-full-name")
+                new_email = st.text_input("Email (optional)", autocomplete="studyai-email")
                 new_username = st.text_input(
                     "Username", help="3-30 characters: letters, numbers, _ . -", autocomplete="username"
                 )
@@ -866,21 +868,36 @@ if "user" not in st.session_state:
 current_user = st.session_state.user
 st.sidebar.markdown('<p class="sa-title" style="font-size:1.45rem;margin-bottom:.6rem">📚 StudyAI</p>', unsafe_allow_html=True)
 
+@st.dialog("Change password")
+def change_password_dialog():
+    with st.form("change_password_form", border=False):
+        old_pw = st.text_input("Current password", type="password", autocomplete="current-password")
+        new_pw = st.text_input(
+            "New password", type="password", help="At least 8 characters.",
+            autocomplete="new-password",
+        )
+        new_pw2 = st.text_input("Confirm new password", type="password", autocomplete="new-password")
+        submitted = st.form_submit_button("Change password", type="primary", width="stretch")
+    if submitted:
+        if new_pw != new_pw2:
+            st.error("The two new passwords don't match.")
+            return
+        pw_error = db.change_password(st.session_state.user["id"], old_pw, new_pw)
+        if pw_error:
+            st.error(pw_error)
+        else:
+            st.toast("Password changed.", icon="✅")
+            st.rerun()
+
+
 with st.sidebar.expander(f"👤 {current_user['full_name'] or current_user['username']}", expanded=False):
     st.caption(f"Signed in as **{current_user['username']}**")
     used_mb = db.storage_used(current_user["id"]) / (1024 * 1024)
-    st.caption(f"Uploaded: {used_mb:.1f} MB · Database: {db.engine_name()}")
+    st.caption(f"Files uploaded: {used_mb:.1f} MB")
     st.caption("Light or dark mode: open the ⋮ menu at the top right, then Settings.")
-    with st.form("change_password_form", clear_on_submit=True):
-        old_pw = st.text_input("Current password", type="password")
-        new_pw = st.text_input("New password", type="password")
-        if st.form_submit_button("Change password", width="stretch"):
-            pw_error = db.change_password(current_user["id"], old_pw, new_pw)
-            if pw_error:
-                st.error(pw_error)
-            else:
-                st.success("Password changed.")
-    if st.button("Log out", width="stretch", key="logout_button"):
+    if st.button("Change password", icon=":material/key:", width="stretch", key="change_password_button"):
+        change_password_dialog()
+    if st.button("Log out", icon=":material/logout:", width="stretch", key="logout_button"):
         sign_out()
         st.rerun()
 
